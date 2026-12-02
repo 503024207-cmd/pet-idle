@@ -1,0 +1,41 @@
+/* 全局像素风格主题：配色、像素边框、字体 */
+:root {
+  --bg: #f3ecdb;
+  --ink: #2b2136;
+  --panel: #fffaf0;
+  --border: #7a6247;
+  --accent: #ffd76a;
+  --green: #5cb85c;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'Courier New', monospace; /* 像素感等宽字体，无需加载外部字体 */
+  font-size: 15px;
+  image-rendering: pixelated;
+}
+
+/* 像素边框：用 box-shadow 模拟硬边 */
+.pixel-box {
+  background: var(--panel);
+  border: 3px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--border);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+button:disabled { cursor: not-allowed; }
+
+/* 简易按钮点击反馈动画 */
+button:active:not(:disabled) { transform: translateY(2px); }
+
+@media (max-width: 600px) {
+  html, body { font-size: 14px; }
+}
