@@ -1,8 +1,8 @@
 import { AREAS, COUNTER, SKILL_MULTIPLIER, ELEMENTS } from '../data/battles.js'
 import { PETS } from '../data/pets.js'
-import { state, getTeam, getPetAtk, getPetDef, grantRewards } from './useGame.js'
+import { getTeam, getPetAtk, getPetDef, grantRewards } from './useGame.js'
 
-// HP 公式（按已确认方案，沿用规格中已有表达式）：HP(L) = 100 + 10 × L
+// HP 公式（已确认）：HP(L) = 100 + 10 × L，我方与敌人共用
 export function hpOf(level) {
   return 100 + 10 * level
 }
@@ -22,12 +22,19 @@ export function calcDamage(atk, def, skill, counter) {
   return Math.max(1, atk * SKILL_MULTIPLIER[skill] * counter - def * 0.5)
 }
 
+// 克制关系文案，用于日志
+function counterText(counter) {
+  if (counter > 1) return '【克制】'
+  if (counter < 1) return '【被克】'
+  return ''
+}
+
 /**
- * 执行一场自动战斗。
- * 流程：生成敌人 → 我方 3 只出战宠物按顺序行动 → 敌人回合 → 循环直到一方倒下。
- * 失败无惩罚；胜利发放金币、经验、蛋掉率奖励。
+ * 生成一场战斗的完整过程。
+ * 返回一个可逐步播放的 frames 数组，每帧包含当时的双方 HP 与日志行，
+ * 由视图按节奏播放，从而呈现「自动战斗」过程而非一次性刷屏。
  */
-export function battle(areaId) {
+export function createBattle(areaId) {
   const area = AREAS.find((a) => a.id === areaId)
   const team = getTeam()
   if (!area || team.length === 0) return null
@@ -39,61 +46,93 @@ export function battle(areaId) {
     def: randInt(area.def[0], area.def[1]),
     element: ELEMENTS[Math.floor(Math.random() * ELEMENTS.length)],
     hp: hpOf(level),
+    maxHp: hpOf(level),
   }
 
-  const logs = [`敌人出现：Lv${enemy.level} ${enemy.element}系（HP ${enemy.hp}）`]
   const allies = team.map((pet) => ({
-    pet,
+    uid: pet.uid,
     name: PETS[pet.id].name,
     element: PETS[pet.id].element,
     atk: getPetAtk(pet),
     def: getPetDef(pet),
+    level: pet.level,
     hp: hpOf(pet.level),
     maxHp: hpOf(pet.level),
   }))
 
-  let enemyHp = enemy.hp
+  const frames = []
+  const push = (line) => {
+    frames.push({
+      line,
+      enemyHp: Math.max(0, Math.ceil(enemy.hp)),
+      enemyMaxHp: enemy.maxHp,
+      allies: allies.map((a) => ({ ...a, hp: Math.max(0, Math.ceil(a.hp)) })),
+    })
+  }
+
+  push(`敌人出现：Lv${enemy.level} ${enemy.element}系（HP ${enemy.maxHp}）`)
+
   let round = 0
-  const maxRounds = 100 // 防止极端情况下死循环
+  const maxRounds = 100 // 防止极端情况死循环
 
   while (round < maxRounds) {
     round += 1
 
-    // 我方回合：每只存活宠物行动一次
+    // 我方回合：每只存活宠物依次行动
     for (const ally of allies) {
       if (ally.hp <= 0) continue
+      if (enemy.hp <= 0) break
+
       // 每 3 回合释放一次大招（1.5 倍），其余普攻
       const skill = round % 3 === 0 ? 'ultimate' : 'normal'
       const counter = getCounterMultiplier(ally.element, enemy.element)
       const dmg = calcDamage(ally.atk, enemy.def, skill, counter)
-      enemyHp -= dmg
-      logs.push(`${ally.name} 使用${skill === 'ultimate' ? '大招' : '普攻'}，造成 ${Math.floor(dmg)} 伤害（敌人 HP ${Math.max(0, Math.ceil(enemyHp))}）`)
-      if (enemyHp <= 0) break
+      enemy.hp -= dmg
+      push(
+        `${ally.name} 使用${skill === 'ultimate' ? '大招' : '普攻'}${counterText(counter)}，造成 ${Math.floor(dmg)} 伤害`,
+      )
     }
 
-    if (enemyHp <= 0) {
+    if (enemy.hp <= 0) {
       const gold = randInt(area.gold[0], area.gold[1])
       const exp = randInt(area.exp[0], area.exp[1])
-      const reward = grantRewards(gold, exp, area.eggDropRate)
-      logs.push(`战斗胜利！获得 ${gold} 金币、${exp} 经验${reward.eggGained ? '、1 个蛋' : ''}`)
-      return { win: true, logs, gold, exp, egg: reward.eggGained, area }
+      // 奖励先算好，播放结束时再入账，避免中途退出导致重复发奖
+      return {
+        win: true,
+        area,
+        enemy,
+        allies,
+        frames,
+        reward: { gold, exp, eggChance: area.eggDropRate },
+      }
     }
 
     // 敌人回合：随机攻击一只存活宠物
     const alive = allies.filter((a) => a.hp > 0)
     if (alive.length === 0) {
-      logs.push('战斗失败（无惩罚，可立刻重试）')
-      return { win: false, logs, area }
+      push('我方全员倒下，战斗失败（无惩罚）')
+      return { win: false, area, enemy, allies, frames, reward: null }
     }
+
     const target = alive[Math.floor(Math.random() * alive.length)]
     const enemyCounter = getCounterMultiplier(enemy.element, target.element)
     const dmg = calcDamage(enemy.atk, target.def, 'normal', enemyCounter)
     target.hp -= dmg
-    logs.push(`敌人攻击 ${target.name}，造成 ${Math.floor(dmg)} 伤害（${target.name} HP ${Math.max(0, Math.ceil(target.hp))}）`)
+    push(
+      `敌人攻击 ${target.name}${counterText(enemyCounter)}，造成 ${Math.floor(dmg)} 伤害`,
+    )
   }
 
-  logs.push('战斗超时，判定失败（无惩罚）')
-  return { win: false, logs, area }
+  push('战斗超时，判定失败（无惩罚）')
+  return { win: false, area, enemy, allies, frames, reward: null }
+}
+
+/** 战斗播放结束后结算奖励（只调用一次） */
+export function settleBattle(result) {
+  if (!result || !result.win || !result.reward) return null
+  const { gold, exp, eggChance } = result.reward
+  const granted = grantRewards(gold, exp, eggChance)
+  return { gold, exp, egg: granted.eggGained }
 }
 
 // 暴露区域表供视图使用（只读引用）

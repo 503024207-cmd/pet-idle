@@ -9,7 +9,7 @@ const SAVE_VERSION = 1
 
 /**
  * 创建一个全新的初始状态对象
- * 所有字段严格按规格第四节定义
+ * 顶层字段严格按规格第四节定义，不增删
  */
 export function createInitialState() {
   return {
@@ -19,25 +19,44 @@ export function createInitialState() {
     pets: [],
     inventory: { food: 0 },
     stats: { totalEarned: 0 },
-    // 碎片存放在 settings 中，保持全局状态结构与规格第四节一致
-    settings: { fragments: 0, team: [] },
+    // 第四节 settings 为空对象，这里放扩展位
+    // rareEggs：存起来的高级蛋数量（resources.eggs 只统计普通蛋，避免两种蛋混用一个计数器）
+    settings: { fragments: 0, team: [], dex: [], rareEggs: 0 },
   }
 }
 
 // 全局单例响应式状态：所有组件共享同一份数据，不存副本
 export const state = reactive(createInitialState())
 
-/**
- * 判断一个值是否为普通对象（而非 null、数组或其他类型）
- */
+/** 是否为普通对象（排除 null 与数组） */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** 是否为有限数字 */
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * 校验单只宠物是否可用。
+ * 配置缺失或字段异常的宠物会被丢弃，避免界面读取 PETS[id] 时崩溃。
+ */
+function isValidPet(pet) {
+  if (!isPlainObject(pet)) return false
+  if (typeof pet.uid !== 'string' || pet.uid === '') return false
+  if (typeof pet.id !== 'string' || !PETS[pet.id]) return false
+  if (!isFiniteNumber(pet.level) || pet.level < 1) return false
+  if (!isFiniteNumber(pet.exp) || pet.exp < 0) return false
+  if (!isFiniteNumber(pet.atkBonus)) return false
+  if (!isFiniteNumber(pet.defBonus)) return false
+  return true
+}
+
 /**
  * 读取存档并合并进全局 state。
- * 任何异常（不存在、损坏 JSON、版本不符、字段异常）都安全地回退到初始状态，
- * 不会删除用户原有的存档数据。
+ * 任何异常（不存在、损坏 JSON、版本不符、字段异常）都安全回退到初始状态，
+ * 且不会删除浏览器里的原始字符串，方便手动抢救。
  */
 export function loadGame() {
   try {
@@ -56,22 +75,26 @@ export function loadGame() {
 
     const fresh = createInitialState()
 
-    // 逐字段校验：缺失或类型错误的字段用初始值补齐
-    if (Number.isFinite(data.lastTick)) fresh.lastTick = data.lastTick
+    // 逐字段校验：缺失或类型错误的字段用初始值补齐，合法字段保留
+    if (isFiniteNumber(data.lastTick) && data.lastTick > 0) {
+      fresh.lastTick = data.lastTick
+    }
 
     if (isPlainObject(data.resources)) {
       for (const key of Object.keys(fresh.resources)) {
-        if (Number.isFinite(data.resources[key])) {
+        if (isFiniteNumber(data.resources[key]) && data.resources[key] >= 0) {
           fresh.resources[key] = data.resources[key]
         }
       }
     }
 
-    if (Array.isArray(data.pets)) fresh.pets = data.pets
+    if (Array.isArray(data.pets)) {
+      fresh.pets = data.pets.filter(isValidPet)
+    }
 
     if (isPlainObject(data.inventory)) {
       for (const key of Object.keys(fresh.inventory)) {
-        if (Number.isFinite(data.inventory[key])) {
+        if (isFiniteNumber(data.inventory[key]) && data.inventory[key] >= 0) {
           fresh.inventory[key] = data.inventory[key]
         }
       }
@@ -79,17 +102,25 @@ export function loadGame() {
 
     if (isPlainObject(data.stats)) {
       for (const key of Object.keys(fresh.stats)) {
-        if (Number.isFinite(data.stats[key])) {
+        if (isFiniteNumber(data.stats[key]) && data.stats[key] >= 0) {
           fresh.stats[key] = data.stats[key]
         }
       }
     }
 
     if (isPlainObject(data.settings)) {
-      fresh.settings = { ...fresh.settings, ...data.settings }
-      if (!Number.isFinite(fresh.settings.fragments)) fresh.settings.fragments = 0
-      if (!Array.isArray(fresh.settings.team)) fresh.settings.team = []
-      if (!Array.isArray(fresh.settings.dex)) fresh.settings.dex = []
+      const s = data.settings
+      fresh.settings.fragments = isFiniteNumber(s.fragments) && s.fragments >= 0 ? s.fragments : 0
+      fresh.settings.rareEggs = isFiniteNumber(s.rareEggs) && s.rareEggs >= 0 ? s.rareEggs : 0
+      // 图鉴只保留真实存在的宠物编号
+      fresh.settings.dex = Array.isArray(s.dex)
+        ? s.dex.filter((id) => typeof id === 'string' && PETS[id])
+        : []
+      // 编队只保留当前确实拥有的宠物，去重后最多 3 只
+      const ownedUids = new Set(fresh.pets.map((p) => p.uid))
+      fresh.settings.team = Array.isArray(s.team)
+        ? [...new Set(s.team.filter((uid) => ownedUids.has(uid)))].slice(0, 3)
+        : []
     }
 
     // 不替换 state 引用，保证已导入的组件响应式引用继续有效
@@ -114,15 +145,19 @@ export function saveGame() {
 }
 
 /**
- * 重置为初始状态并立即保存。
- * 用于清档验收与开发调试。
+ * 重置为初始状态并立即保存（清档）。
  */
 export function resetGame() {
   Object.assign(state, createInitialState())
   saveGame()
 }
 
-// ===== 游戏操作 =====
+/** 展示用取整：内部计算保留精度，界面一律取整 */
+export function toInt(value) {
+  return Math.floor(Number.isFinite(value) ? value : 0)
+}
+
+// ===== 游戏操作（阶段 2 起逐步接入界面） =====
 
 // 升级经验公式：expToNext(L) = 100 + 10 × L
 export function expToNext(level) {
@@ -143,34 +178,33 @@ function createPet(id) {
   }
 }
 
-// 宠物最终属性 = 基础属性 + 训练加成（成长仅通过进化换形态基础属性实现）
+// 宠物最终属性 = 基础属性 + 训练加成
+// 已确认：升级不提升攻防，属性成长只来自「进化换形态」与「训练」
 export function getPetAtk(pet) {
-  return PETS[pet.id].atk + pet.atkBonus
+  const config = PETS[pet.id]
+  return config ? config.atk + pet.atkBonus : 0
 }
 export function getPetDef(pet) {
-  return PETS[pet.id].def + pet.defBonus
+  const config = PETS[pet.id]
+  return config ? config.def + pet.defBonus : 0
 }
 
-// 是否已解锁（图鉴记录：出现过即永久记录，用 settings.dex 保存）
+// 图鉴记录：出现过即永久记录
 export function getDex() {
   if (!Array.isArray(state.settings.dex)) state.settings.dex = []
   return state.settings.dex
 }
 
-// 将宠物登记入图鉴
 function registerDex(id) {
   const dex = getDex()
-  if (!dex.includes(id)) {
-    dex.push(id)
-    saveGame()
-  }
+  if (!dex.includes(id)) dex.push(id)
 }
 
-// 给予一只宠物；若已有同种 N 级宠物，自动转为 30 碎片
+// 给予一只宠物；重复时自动转为 30 碎片（不限稀有度）
 function grantPet(id) {
   registerDex(id)
   const existing = state.pets.find((pet) => pet.id === id)
-  if (existing && PETS[id].rarity === 'N') {
+  if (existing) {
     state.settings.fragments += 30
     return { id, duplicate: true }
   }
@@ -181,7 +215,6 @@ function grantPet(id) {
 
 /**
  * 孵化：normal=普通蛋 100 金币（8 只 N 级等概率）；rare=高级蛋 500 金币（N 级 80% / SSR 20%）
- * 注意：高级蛋的“N 级 80%”按规格理解为从 8 只 N 级初始形态中抽取
  */
 export function hatchEgg(type) {
   const cost = type === 'rare' ? 500 : 100
@@ -201,18 +234,34 @@ export function hatchEgg(type) {
   return result
 }
 
-// 买蛋：普通蛋花费 100 金币，高级蛋花费 500 金币（购买后不自动孵化，进入库存 eggs）
+// 买蛋：普通蛋 100 金币、高级蛋 500 金币，购买后进入各自库存
 export function buyEgg(type) {
   const cost = type === 'rare' ? 500 : 100
   if (state.resources.gold < cost) return false
   state.resources.gold -= cost
-  state.resources.eggs += 1
+  // 高级蛋单独计数，避免与普通蛋混用导致孵出错档
+  if (type === 'rare') {
+    state.settings.rareEggs += 1
+  } else {
+    state.resources.eggs += 1
+  }
   saveGame()
   return true
 }
 
-// 孵化库存中的普通蛋：消耗 1 个库存蛋，按普通蛋规则抽取
-export function hatchStoredEgg() {
+// 孵化库存中的蛋：普通蛋按普通池、高级蛋按高级蛋权重
+export function hatchStoredEgg(type = 'normal') {
+  if (type === 'rare') {
+    if (state.settings.rareEggs < 1) return null
+    state.settings.rareEggs -= 1
+    const id = Math.random() < 0.2
+      ? RARE_EGG_POOL[Math.floor(Math.random() * RARE_EGG_POOL.length)]
+      : NORMAL_EGG_POOL[Math.floor(Math.random() * NORMAL_EGG_POOL.length)]
+    const result = grantPet(id)
+    saveGame()
+    return result
+  }
+
   if (state.resources.eggs < 1) return null
   state.resources.eggs -= 1
   const id = NORMAL_EGG_POOL[Math.floor(Math.random() * NORMAL_EGG_POOL.length)]
@@ -221,7 +270,7 @@ export function hatchStoredEgg() {
   return result
 }
 
-// 商店一键买蛋并孵化（直接按类型扣款）
+// 商店一键买蛋并孵化
 export function buyAndHatchEgg(type) {
   return hatchEgg(type)
 }
@@ -235,7 +284,7 @@ export function buyFood() {
   return true
 }
 
-// 喂食：消耗 1 食物，给指定宠物 +50 经验，经验满自动升级（可连续升级）
+// 喂食：消耗 1 食物，+50 经验，经验满自动升级（可连续升级）
 export function feedPet(uid) {
   if (state.inventory.food < 1) return false
   const pet = state.pets.find((p) => p.uid === uid)
@@ -249,29 +298,28 @@ export function feedPet(uid) {
     pet.level += 1
     levelsGained += 1
   }
-  // 等级达标自动进化
-  evolvePet(pet)
+  const evolved = evolvePet(pet)
   saveGame()
-  return { levelsGained }
+  return { levelsGained, evolved }
 }
 
-// 进化：等级达到 evolveLevel 时切换形态，形象（id）随之改变
+// 进化：等级达到 evolveLevel 时切换形态
 export function evolvePet(pet) {
   const config = PETS[pet.id]
   if (!config || !config.evolveTo || !config.evolveLevel) return false
   if (pet.level < config.evolveLevel) return false
 
   const newId = config.evolveTo
-  const evolved = { ...pet, id: newId }
   const index = state.pets.findIndex((p) => p.uid === pet.uid)
-  if (index !== -1) state.pets[index] = evolved
+  if (index === -1) return false
+  // 只改形态编号，uid 不变，编队自然跟随
+  state.pets[index].id = newId
   registerDex(newId)
-  // 同步编队中的 uid 无需变化（uid 不变，仅形态 id 改变）
   saveGame()
   return true
 }
 
-// 训练：100 金币 = 攻击或防御 +1（玩家选）
+// 训练：100 金币 = 攻击或防御 +1
 export function trainPet(uid, stat) {
   if (state.resources.gold < 100) return false
   const pet = state.pets.find((p) => p.uid === uid)
@@ -289,7 +337,7 @@ export function exchangeFragment(id) {
   const config = PETS[id]
   if (!config || config.rarity !== 'N') return false
   if (state.settings.fragments < 100) return false
-  if (!getDex().includes(id)) return false // 必须已解锁
+  if (!getDex().includes(id)) return false
 
   state.settings.fragments -= 100
   grantPet(id)
@@ -297,12 +345,12 @@ export function exchangeFragment(id) {
   return true
 }
 
-// 编队：最多 3 只，返回是否成功
+// 编队：最多 3 只
 export function setTeam(uids) {
   if (!Array.isArray(uids) || uids.length > 3) return false
   const valid = uids.every((uid) => state.pets.some((p) => p.uid === uid))
   if (!valid) return false
-  state.settings.team = [...uids]
+  state.settings.team = [...new Set(uids)]
   saveGame()
   return true
 }
@@ -315,7 +363,8 @@ export function getTeam() {
     .filter(Boolean)
 }
 
-// 战斗/任务奖励：金币、经验入账；经验给每只出战宠物各全额，同时累加 resources.exp
+// 战斗奖励：金币、经验入账；经验给每只出战宠物各全额
+// resources.exp 是「累计获得经验」统计值，宠物是否升级只看各自的 pet.exp，二者不混用
 export function grantRewards(gold, exp, eggChance) {
   if (gold > 0) {
     state.resources.gold += gold
@@ -324,14 +373,13 @@ export function grantRewards(gold, exp, eggChance) {
   if (exp > 0) state.resources.exp += exp
 
   const team = getTeam()
+  // 经验按宠物发放：每只出战宠物各得全额 exp
   for (const pet of team) {
     if (exp > 0) {
       pet.exp += exp
-      let levelsGained = 0
       while (pet.exp >= expToNext(pet.level)) {
         pet.exp -= expToNext(pet.level)
         pet.level += 1
-        levelsGained += 1
       }
       evolvePet(pet)
     }
