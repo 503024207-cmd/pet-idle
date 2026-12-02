@@ -76,18 +76,22 @@ src/views/CampView.vue / TeamView.vue / HatchView.vue / ExploreView.vue / DexVie
 
 等级只影响放置产出（`20 + 等级和 × 2`）与战斗中的 HP（`100 + 10 × L`）。这样不会引入第五节以外的数值设定。
 
+## 在线试玩
+
+**https://503024207-cmd.github.io/pet-idle/**
+
 ## 部署到 GitHub Pages
 
-1. 在 GitHub 新建仓库（例如 `pet-idle`）。
-2. 仓库 Settings → Pages → Build and deployment，Source 选择 **GitHub Actions**。
-3. 把项目推送到该仓库的 `main` 分支：
+本仓库已配置 `.github/workflows/deploy.yml`：推送到 `main` 分支会自动构建并部署。
+
+- 仓库：https://github.com/503024207-cmd/pet-idle
+- Pages 设置：Settings → Pages → Build and deployment → Source 选 **GitHub Actions**
+- 首次部署需在仓库设置里启用 GitHub Actions 作为 Pages 来源
+
+本地推送命令：
 
 ```bash
 git add .
 git commit -m "更新 pet-idle"
-git remote add origin https://github.com/你的用户名/pet-idle.git
-git push -u origin main
+git push origin main
 ```
-
-4. 推送后 `.github/workflows/deploy.yml` 会自动构建并部署。
-5. 访问地址：`https://你的用户名.github.io/pet-idle/`
